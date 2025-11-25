@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QG Dynamics: Asymptotic Wind Split</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+    <style type="text/tailwindcss">
+        body {
+            background-color: #f8fafc;
+            font-family: 'Segoe UI', sans-serif;
+        }
+
+        canvas {
+            border: 1px solid #e2e8f0;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+        }
+
+        .slider-container {
+            @apply flex items-center gap-4 mb-4;
+        }
+
+        .slider-label {
+            @apply w-24 font-medium text-slate-700;
+        }
+
+        .math-display {
+            @apply text-xl my-4 text-slate-800 font-serif text-center;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // --- COMPONENT: ROSSBY NUMBER EXPANSION VISUALIZER ---
+        const WindSplitSim = () => {
+            const canvasRef = useRef(null);
+            const [ro, setRo] = useState(0.0); // Rossby Number
+            const [showVectors, setShowVectors] = useState(true);
+            const [showForces, setShowForces] = useState(false);
+            const speed = 0.5; // Fixed speed
+
+            useEffect(() => {
+                const canvas = canvasRef.current;
+                const ctx = canvas.getContext('2d');
+                let animationFrameId;
+
+                // Particles for flow visualization
+                let particles = Array.from({ length: 50 }, (_, i) => ({
+                    angle: Math.random() * Math.PI * 2,
+                    r: 50 + Math.random() * 100, // Radius from center
+                    hasVector: i % 8 === 0 // Persistent vectors
+                }));
+
+                const render = () => {
+                    ctx.clearRect(0, 0, canvas.width, canvas.height);
+                    const cx = canvas.width / 2;
+                    const cy = canvas.height / 2;
+
+                    // 1. Draw Isobars (Geopotential Height contours)
+                    ctx.strokeStyle = '#cbd5e1';
+                    ctx.lineWidth = 1;
+                    ctx.setLineDash([5, 5]);
+                    for (let r = 50; r <= 150; r += 25) {
+                        ctx.beginPath();
+                        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+                        ctx.stroke();
+                    }
+                    ctx.setLineDash([]);
+
+                    // Label High Pressure
+                    ctx.fillStyle = '#64748b';
+                    ctx.font = "bold 16px sans-serif";
+                    ctx.textAlign = "center";
+                    ctx.fillText("H", cx, cy + 6);
+
+                    // 2. Calculate and Draw Flow
+                    particles.forEach(p => {
+                        // Geostrophic Velocity (u0) is tangent to isobars
+                        // For High Pressure in NH: Clockwise
+                        const v0_mag = 0.5 * speed;
+
+                        // Ageostrophic Velocity (u1)
+                        // In a curved flow (High), the centrifugal force adds to PGF.
+                        // To balance, Coriolis must be larger -> Wind must be supergeostrophic.
+                        // u_total = u0 + Ro * u1
+                        // Let's model u1 as an additional tangential component (Gradient wind effect)
+                        // AND maybe a small radial component to show divergence?
+                        // For simplicity/clarity of "Split":
+                        // u1_tangential = 1.0 (adds speed)
+                        // Ageostrophic Velocity (u1)
+                        // User Scenario: Friction/Divergence -> Subgeostrophic flow
+                        // u1_tan negative (slowing down) -> Coriolis weakens -> PGF wins -> Outward drift
+                        const u1_tan = -0.3 * speed;
+                        const u1_rad = 0.2 * speed;
+
+                        // Update Particle Position
+                        // Angular velocity = v_total / r
+                        const v_total_tan = v0_mag + ro * u1_tan;
+                        const v_total_rad = ro * u1_rad;
+
+                        // FIX: Canvas Y is down. Increasing angle moves Right -> Down (Clockwise).
+                        // Previous -= was Counter-Clockwise.
+                        p.angle += v_total_tan / p.r; // Clockwise for High in NH
+                        p.r += v_total_rad * 0.5; // Outward drift
+
+                        // Reset particle if too far
+                        if (p.r > 180) {
+                            p.r = 50;
+                            p.angle = Math.random() * Math.PI * 2;
+                        }
+
+                        const x = cx + Math.cos(p.angle) * p.r;
+                        const y = cy + Math.sin(p.angle) * p.r;
+
+                        // Draw Particle
+                        ctx.beginPath();
+                        ctx.arc(x, y, 2, 0, Math.PI * 2);
+                        ctx.fillStyle = '#334155';
+                        ctx.fill();
+
+                        // Coordinate vectors
+                        // Tangent (Clockwise): derivative of (cos, sin) is (-sin, cos)
+                        const tx = -Math.sin(p.angle);
+                        const ty = Math.cos(p.angle);
+                        const rx = Math.cos(p.angle); // Radial x (Outward)
+                        const ry = Math.sin(p.angle); // Radial y
+
+                        // Draw Wind Vectors (Persistent)
+                        if (showVectors && p.hasVector) {
+                            const scale = 80 / speed;
+
+                            // u0 (Geostrophic)
+                            const u0x = tx * v0_mag * scale;
+                            const u0y = ty * v0_mag * scale;
+
+                            // Ro * u1 (Ageostrophic)
+                            const u1x = (tx * u1_tan + rx * u1_rad) * ro * scale;
+                            const u1y = (ty * u1_tan + ry * u1_rad) * ro * scale;
+
+                            // Total Wind (u = u0 + Ro*u1)
+                            const utx = u0x + u1x;
+                            const uty = u0y + u1y;
+
+                            // Draw ONLY Total Wind - BLUE
+                            drawArrow(ctx, x, y, x + utx, y + uty, '#3b82f6', 2);
+                        }
+
+                        // Draw Force Vectors (Persistent)
+                        if (showForces && p.hasVector) {
+                            const fScale = 60;
+
+                            // Coriolis Parameter (f) proxy
+                            // We want PGF to balance Coriolis at Ro=0.
+                            // F_cor = f * v. 
+                            // F_pgf = f * v0 (Geostrophic balance).
+
+                            // 1. PGF: Outward from High (Radial)
+                            // Magnitude determined by Geostrophic speed v0
+                            const pgf_mag = v0_mag;
+                            const pgfx = rx * pgf_mag * fScale;
+                            const pgfy = ry * pgf_mag * fScale;
+                            drawArrow(ctx, x, y, x + pgfx, y + pgfy, '#d946ef', 2); // Magenta (PGF)
+
+                            // 2. Coriolis: Right of Motion (NH)
+                            // Motion vector: v_total
+                            const vx = tx * v_total_tan + rx * v_total_rad;
+                            const vy = ty * v_total_tan + ry * v_total_rad;
+
+                            // Rotate (vx, vy) 90 deg RIGHT (Clockwise)
+                            // (x, y) -> (-y, x) in standard math?
+                            // Canvas: Right (1,0) -> Down (0,1). (x,y) -> (-y, x)? No.
+                            // (1,0) -> (0,1): x=1, y=0 -> new_x=0, new_y=1. 
+                            // (-y, x) would be (0, 1). Correct.
+                            // Down (0,1) -> Left (-1,0): x=0, y=1 -> new_x=-1, new_y=0. Correct.
+                            // So Right Turn is (-y, x).
+
+                            const cx_force = -vy * fScale;
+                            const cy_force = vx * fScale;
+
+                            drawArrow(ctx, x, y, x + cx_force, y + cy_force, '#f97316', 2); // Orange (Coriolis)
+                        }
+                    });
+
+                    animationFrameId = requestAnimationFrame(render);
+                };
+                render();
+                return () => cancelAnimationFrame(animationFrameId);
+            }, [ro, showVectors, showForces]);
+
+            const drawArrow = (ctx, fromX, fromY, toX, toY, color, width, dashed = false) => {
+                const headlen = 8;
+                const dx = toX - fromX;
+                const dy = toY - fromY;
+                const angle = Math.atan2(dy, dx);
+
+                ctx.beginPath();
+                ctx.moveTo(fromX, fromY);
+                ctx.lineTo(toX, toY);
+                ctx.strokeStyle = color;
+                ctx.lineWidth = width;
+                if (dashed) ctx.setLineDash([4, 2]);
+                else ctx.setLineDash([]);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                ctx.beginPath();
+                ctx.moveTo(toX, toY);
+                ctx.lineTo(toX - headlen * Math.cos(angle - Math.PI / 6), toY - headlen * Math.sin(angle - Math.PI / 6));
+                ctx.lineTo(toX - headlen * Math.cos(angle + Math.PI / 6), toY - headlen * Math.sin(angle + Math.PI / 6));
+                ctx.fillStyle = color;
+                ctx.fill();
+            };
+
+            return (
+                <div className="flex flex-col items-center w-full max-w-4xl mx-auto p-6">
+                    <div className="bg-white rounded-2xl shadow-xl p-8 w-full">
+                        <div className="flex justify-between items-center mb-2">
+                            {/* Title removed */}
+                        </div>
+                        {/* Subtitle removed */}
+
+                        {/* Math display removed */}
+
+                        <div className="flex flex-wrap justify-center gap-6 my-6">
+                            <div className="flex items-center gap-2">
+                                <div className="w-4 h-4 bg-blue-500 rounded-full"></div>
+                                <span className="text-sm font-semibold text-slate-700">Total Wind (u)</span>
+                            </div>
+                            <div className="flex items-center gap-2 border-l pl-6">
+                                <div className="w-4 h-4 bg-fuchsia-500 rounded-full"></div>
+                                <span className="text-sm font-semibold text-slate-700">PGF</span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <div className="w-4 h-4 bg-orange-500 rounded-full"></div>
+                                <span className="text-sm font-semibold text-slate-700">Coriolis</span>
+                            </div>
+                        </div>
+
+                        <div className="flex justify-center mb-8">
+                            <canvas ref={canvasRef} width={600} height={400}></canvas>
+                        </div>
+
+                        <div className="bg-slate-50 p-6 rounded-xl border border-slate-200 space-y-4">
+                            <div className="slider-container">
+                                <span className="slider-label">Rossby (Ro):</span>
+                                <input
+                                    type="range"
+                                    min="0"
+                                    max="1"
+                                    step="0.01"
+                                    value={ro}
+                                    onChange={(e) => setRo(Number(e.target.value))}
+                                    className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
+                                />
+                                <span className="w-12 font-mono font-bold text-blue-600">{ro.toFixed(2)}</span>
+                            </div>
+
+                            <div className="flex justify-center gap-8 pt-2">
+                                <label className="flex items-center gap-2 cursor-pointer select-none">
+                                    <input
+                                        type="checkbox"
+                                        checked={showVectors}
+                                        onChange={(e) => setShowVectors(e.target.checked)}
+                                        className="w-5 h-5 text-blue-600 rounded focus:ring-blue-500"
+                                    />
+                                    <span className="font-medium text-slate-700">Show Wind Vectors</span>
+                                </label>
+                                <label className="flex items-center gap-2 cursor-pointer select-none">
+                                    <input
+                                        type="checkbox"
+                                        checked={showForces}
+                                        onChange={(e) => setShowForces(e.target.checked)}
+                                        className="w-5 h-5 text-orange-600 rounded focus:ring-orange-500"
+                                    />
+                                    <span className="font-medium text-slate-700">Show Forces</span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            return <WindSplitSim />;
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+
+</html>
